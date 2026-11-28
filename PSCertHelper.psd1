@@ -1,0 +1,20 @@
+@{
+    RootModule           = 'PSCertHelper.psm1'
+    ModuleVersion        = '1.0.0'
+    GUID                 = '1a93b0e8-470c-4c12-979e-7dc26b98201a'
+    Author               = 'Steven Wight'
+    Copyright            = '(c) 2026 Steven Wight'
+    Description          = 'Read-only certificate inspection and renewal guidance for Windows.'
+    PowerShellVersion    = '5.1'
+    CompatiblePSEditions = @('Desktop', 'Core')
+    FunctionsToExport    = @('Get-PSCertInspection', 'Export-PSCertReport', 'Show-PSCertHelper')
+    CmdletsToExport      = @()
+    VariablesToExport    = @()
+    AliasesToExport      = @()
+    PrivateData          = @{
+        PSData = @{
+            Tags         = @('Certificate', 'Windows', 'Security')
+            ReleaseNotes = 'Initial release: read-only certificate inspection and renewal guidance.'
+        }
+    }
+}
