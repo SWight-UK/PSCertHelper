@@ -138,7 +138,7 @@ function Get-InspectionResult {
             [pscustomobject]@{ Status = 'Failure'; Explanation = 'The chain ends at an untrusted root.' }
         } elseif ($flags -band [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain) {
             [pscustomobject]@{ Status = 'Unknown'; Explanation = 'A complete chain could not be built, so trust could not be established.' }
-        } elseif ($chainBuilt -or ($flags -and -not ($flags -band (-bnot $unknownRevocation)))) {
+        } elseif ($chainBuilt) {
             [pscustomobject]@{ Status = 'Success'; Explanation = 'Windows found a trusted root for the built chain.' }
         } else {
             [pscustomobject]@{ Status = 'Unknown'; Explanation = 'Trust could not be independently established; review the chain status.' }
@@ -241,6 +241,8 @@ function Get-PSCertInspection {
     HTTPS DNS name or IP address, without a scheme.
     .PARAMETER Port
     HTTPS TCP port, default 443.
+    .PARAMETER TimeoutSeconds
+    Endpoint connection and TLS handshake timeout in seconds, default 15.
     .PARAMETER OnlineRevocation
     Allow online chain and revocation checks, which may contact CA infrastructure.
     .EXAMPLE
@@ -289,6 +291,8 @@ function Get-PSCertInspection {
         [ValidateNotNullOrEmpty()] [string] $HostName,
         [Parameter(ParameterSetName = 'Endpoint')]
         [ValidateRange(1, 65535)] [int] $Port = 443,
+        [Parameter(ParameterSetName = 'Endpoint')]
+        [ValidateRange(1, 300)] [int] $TimeoutSeconds = 15,
         [switch] $OnlineRevocation
     )
     $certificate = $null
@@ -342,7 +346,7 @@ function Get-PSCertInspection {
             }
             'Endpoint' {
                 if ($HostName -match '[/\\\s?#]' -or $HostName -match '://') { throw 'Specify a host name or IP address without a URL, path, or port.' }
-                $endpoint = [PSCertHelper.EndpointProbe]::Inspect($HostName, $Port, 15000)
+                $endpoint = [PSCertHelper.EndpointProbe]::Inspect($HostName, $Port, $TimeoutSeconds * 1000)
                 $certificate = $endpoint.Certificate
                 $source = "HTTPS endpoint: $($HostName):$Port"
                 $privateKey = 'Unknown; a TLS certificate does not reveal the server private key.'
@@ -390,18 +394,22 @@ function Export-PSCertReport {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory, ValueFromPipeline)] [psobject] $InputObject,
+        [Parameter(ValueFromPipeline)] [AllowNull()] [psobject] $InputObject,
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [ValidateSet('Text', 'Json', 'Csv')] [string] $Format
     )
     begin { $reports = [Collections.Generic.List[object]]::new() }
     process {
+        if ($null -eq $InputObject) { return }
         if ($InputObject.PSObject.TypeNames -notcontains 'PSCertHelper.Inspection') {
             throw 'Only PSCertHelper inspection results can be exported.'
         }
         $reports.Add($InputObject)
     }
     end {
+        if ($reports.Count -eq 0) {
+            throw 'At least one PSCertHelper inspection result is required.'
+        }
         Write-Warning 'Reports can contain sensitive certificate and endpoint details. Protect the output file.'
         switch ($Format) {
             'Json' { ConvertTo-Json -InputObject @($reports.ToArray()) -Depth 12 | Set-Content -LiteralPath $Path -Encoding UTF8 }

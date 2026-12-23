@@ -29,7 +29,8 @@ BeforeAll {
     [IO.File]::WriteAllBytes($futurePath, $future.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
     [IO.File]::WriteAllBytes($pfxPath, $current.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, 'test-only-password'))
     [IO.File]::WriteAllBytes($leafPath, $leaf.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
-    $securePassword = ConvertTo-SecureString 'test-only-password' -AsPlainText -Force
+    $securePassword = [Security.SecureString]::new()
+    foreach ($character in 'test-only-password'.ToCharArray()) { $securePassword.AppendChar($character) }
 }
 
 AfterAll {
@@ -47,6 +48,8 @@ Describe 'Command help' {
     It 'documents inspection networking and each export parameter' {
         $inspectionHelp = Get-Help Get-PSCertInspection -Full
         ($inspectionHelp.description.text -join ' ') | Should -Match 'validation errors'
+        ($inspectionHelp.parameters.parameter | Where-Object name -eq 'TimeoutSeconds').description.text |
+            Should -Match 'seconds'
         $exportHelp = Get-Help Export-PSCertReport -Full
         foreach ($name in @('InputObject', 'Path', 'Format')) {
             $parameter = $exportHelp.parameters.parameter | Where-Object name -eq $name
@@ -110,7 +113,8 @@ Describe 'Certificate inspection' {
 
     It 'rejects a PFX passed as a public file and rejects a wrong password' {
         { Get-PSCertInspection -Path $pfxPath -ErrorAction Stop } | Should -Throw
-        $wrong = ConvertTo-SecureString 'wrong' -AsPlainText -Force
+        $wrong = [Security.SecureString]::new()
+        foreach ($character in 'wrong'.ToCharArray()) { $wrong.AppendChar($character) }
         try { { Get-PSCertInspection -PfxPath $pfxPath -Password $wrong -ErrorAction Stop } | Should -Throw }
         finally { $wrong.Dispose() }
     }
@@ -122,12 +126,22 @@ Describe 'Certificate inspection' {
 
 Describe 'Local TLS endpoint' {
     It 'inspects an untrusted certificate and checks matching and mismatched hostnames' {
+        $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+        $python = Get-Command python -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $openssl) -or -not $python) {
+            Set-ItResult -Skipped -Because 'Git for Windows OpenSSL and Python are required for the local TLS test.'
+            return
+        }
         $portFile = Join-Path $TestDrive 'port.txt'
         $certFile = Join-Path $TestDrive 'tls-cert.pem'
         $keyFile = Join-Path $TestDrive 'tls-test-key.pem'
-        $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
-        if (-not (Test-Path -LiteralPath $openssl)) { throw 'Git for Windows OpenSSL is required for the local TLS test.' }
-        & $openssl req -x509 -newkey rsa:2048 -nodes -keyout $keyFile -out $certFile -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' 2>&1 | Out-Null
+        $previousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $openssl req -x509 -newkey rsa:2048 -nodes -keyout $keyFile -out $certFile -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' 2>$null
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
         if ($LASTEXITCODE -ne 0) { throw 'Failed to generate the temporary TLS test certificate.' }
         $serverScript = Join-Path $TestDrive 'tls-server.py'
         $python = @'
@@ -264,6 +278,20 @@ Describe 'GUI inspection display' {
 }
 
 Describe 'Report exports' {
+    It 'rejects export calls with no inspection reports' {
+        $reportPath = Join-Path $TestDrive 'empty.json'
+        { Export-PSCertReport -Path $reportPath -Format Json -ErrorAction Stop } |
+            Should -Throw 'At least one PSCertHelper inspection result is required.'
+    }
+
+    It 'exports multiple inspection reports as one JSON array' {
+        $reportPath = Join-Path $TestDrive 'multiple.json'
+        @(Get-PSCertInspection -Path $currentPath; Get-PSCertInspection -Path $expiredPath) |
+            Export-PSCertReport -Path $reportPath -Format Json -WarningAction SilentlyContinue
+        $reports = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+        @($reports).Count | Should -Be 2
+    }
+
     It 'exports nested certificate details to <Format>' -ForEach @(
         @{ Format = 'Text'; Extension = 'txt' }
         @{ Format = 'Json'; Extension = 'json' }

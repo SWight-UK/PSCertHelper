@@ -60,7 +60,7 @@ $password = Read-Host 'PFX password' -AsSecureString
 Get-PSCertInspection -PfxPath .\server.pfx -Password $password
 
 # An HTTPS endpoint
-Get-PSCertInspection -HostName example.com -Port 443
+Get-PSCertInspection -HostName example.com -Port 443 -TimeoutSeconds 15
 ```
 
 Export one or more pipeline results to a single file:

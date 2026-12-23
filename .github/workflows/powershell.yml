@@ -1,0 +1,33 @@
+name: PowerShell module CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Test on ${{ matrix.shell }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shell: powershell
+            executable: powershell
+          - shell: pwsh
+            executable: pwsh
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install validation tools
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module Pester,PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Validate and test module
+        shell: ${{ matrix.shell }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./build.ps1

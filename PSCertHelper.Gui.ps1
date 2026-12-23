@@ -443,5 +443,16 @@ function Show-PSCertHelper {
         }
     })
     try { [void] $form.ShowDialog() }
-    finally { $timer.Dispose(); $badgeTooltips.Dispose(); $form.Dispose() }
+    finally {
+        $timer.Stop()
+        if ($null -ne $state.Async -and $null -ne $state.Worker) {
+            if (-not $state.Async.IsCompleted) { $state.Worker.Stop() }
+            $state.Async = $null
+        }
+        if ($null -ne $state.Worker) { $state.Worker.Dispose(); $state.Worker = $null }
+        if ($null -ne $state.Password) { $state.Password.Dispose(); $state.Password = $null }
+        $timer.Dispose()
+        $badgeTooltips.Dispose()
+        $form.Dispose()
+    }
 }
