@@ -15,6 +15,8 @@
         PSData = @{
             Tags         = @('Certificate', 'Windows', 'Security')
             ReleaseNotes = 'Initial release: read-only certificate inspection and renewal guidance.'
+            LicenseUri   = 'https://github.com/SWight-UK/PSCertHelper/blob/main/LICENSE'
+            ProjectUri   = 'https://github.com/SWight-UK/PSCertHelper'
         }
     }
 }

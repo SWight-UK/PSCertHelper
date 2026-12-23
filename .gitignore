@@ -1,0 +1,22 @@
+# Pester and build output
+TestResults/
+test-results/
+build/
+coverage.xml
+
+# Generated reports and temporary certificates
+*.cer
+*.crt
+*.der
+*.pem
+*.pfx
+*.p12
+*.report.json
+*.report.csv
+*.report.txt
+
+# Editor and operating-system files
+.vscode/
+.vs/
+Thumbs.db
+Desktop.ini
