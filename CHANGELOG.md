@@ -7,6 +7,9 @@
 - Rejected exports that contain no inspection reports.
 - Improved GUI runspace and password cleanup.
 - Added module Gallery metadata and Windows CI scaffolding.
+- Added local build automation for manifest validation, tests, optional static analysis, and module staging.
+- Added empty-export and multiple-report JSON regression tests.
+- Documented local testing, timeout limits, report interpretation, and PFX password disposal.
 
 ## 1.0.0
 
