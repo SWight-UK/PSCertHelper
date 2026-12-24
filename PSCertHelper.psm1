@@ -237,12 +237,15 @@ function Get-PSCertInspection {
     ephemeral key import.
     .PARAMETER Password
     PFX password supplied as a SecureString. Do not put passwords in command history.
+    The caller owns this SecureString and should dispose it after inspection.
     .PARAMETER HostName
     HTTPS DNS name or IP address, without a scheme.
     .PARAMETER Port
     HTTPS TCP port, default 443.
     .PARAMETER TimeoutSeconds
-    Endpoint connection and TLS handshake timeout in seconds, default 15.
+    Timeout in seconds, from 1 to 300, default 15. Applied separately to the TCP connection
+    and TLS authentication waits. This is not an overall inspection deadline; chain and
+    revocation checks may take additional time.
     .PARAMETER OnlineRevocation
     Allow online chain and revocation checks, which may contact CA infrastructure.
     .EXAMPLE
@@ -254,7 +257,12 @@ function Get-PSCertInspection {
 
     Inspect the matching certificate in the current user's personal store.
     .EXAMPLE
-    Get-PSCertInspection -PfxPath .\certificate.pfx -Password (Read-Host 'PFX password' -AsSecureString)
+    $password = Read-Host 'PFX password' -AsSecureString
+    try {
+        Get-PSCertInspection -PfxPath .\certificate.pfx -Password $password
+    } finally {
+        $password.Dispose()
+    }
 
     Inspect a PFX using an interactively supplied password and ephemeral key import.
     .EXAMPLE
@@ -272,6 +280,8 @@ function Get-PSCertInspection {
     .NOTES
     Private key presence does not establish that the key is usable. A report does not prove which
     certificate an application is configured to use.
+    Unknown is inconclusive, not successful. Trust succeeds only when Windows validates the chain
+    under the selected policy; review the separate validity, chain, revocation and TLS results.
     #>
     [CmdletBinding(DefaultParameterSetName = 'File')]
     param(
@@ -369,7 +379,8 @@ function Export-PSCertReport {
     Reports can contain sensitive certificate names, paths, and endpoint details. Protect them accordingly.
     Text uses the same readable layout as the graphical interface. JSON contains an array of reports;
     CSV represents nested fields as JSON text. The destination is overwritten if it exists. No private
-    keys or PFX passwords are exported.
+    keys or PFX passwords are exported. At least one inspection result is required; an empty
+    export fails rather than creating an empty report.
     .PARAMETER InputObject
     One PSCertHelper inspection result, accepted directly or from the pipeline. Pipeline results are
     collected and written together to the destination.
@@ -385,6 +396,12 @@ function Export-PSCertReport {
     Get-PSCertInspection -Path .\server.cer | Export-PSCertReport -Path .\report.json -Format Json
 
     Write the report as a JSON array.
+    .EXAMPLE
+    @('.\server.cer', '.\client.cer') |
+        ForEach-Object { Get-PSCertInspection -Path $_ -ErrorAction Stop } |
+        Export-PSCertReport -Path .\reports.json -Format Json
+
+    Write multiple inspection results to one JSON array.
     .INPUTS
     PSCertHelper.Inspection
 
