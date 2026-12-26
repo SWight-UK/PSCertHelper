@@ -66,7 +66,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: windows-latest
-    environment: psgallery
+    environment: release
     steps:
       - name: Verify environment protection
         shell: pwsh
@@ -78,12 +78,12 @@ jobs:
             Authorization = "Bearer $env:GH_TOKEN"
             Accept = 'application/vnd.github+json'
           }
-          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/environments/psgallery"
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/environments/release"
           $environment = Invoke-RestMethod -Uri $uri -Headers $headers -ErrorAction Stop
           $reviewers = @($environment.protection_rules | Where-Object {
             $_.type -eq 'required_reviewers' -and @($_.reviewers | Where-Object { $null -ne $_ }).Count -gt 0
           })
-          if ($reviewers.Count -eq 0) { throw 'The psgallery environment must require at least one reviewer.' }
+          if ($reviewers.Count -eq 0) { throw 'The release environment must require at least one reviewer.' }
 
       - name: Download validated module
         uses: actions/download-artifact@v4
