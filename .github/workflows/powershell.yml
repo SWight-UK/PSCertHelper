@@ -15,22 +15,39 @@ jobs:
       matrix:
         include:
           - shell: powershell
-            executable: powershell
           - shell: pwsh
-            executable: pwsh
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install validation tools
-        shell: ${{ matrix.shell }}
+      - name: Install validation tools (Windows PowerShell)
+        if: matrix.shell == 'powershell'
+        shell: powershell
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
           Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force
 
-      - name: Validate and test module
-        shell: ${{ matrix.shell }}
+      - name: Install validation tools (PowerShell 7)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force
+
+      - name: Validate and test module (Windows PowerShell)
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module Pester -RequiredVersion 5.7.1 -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force
+          & ./build.ps1
+
+      - name: Validate and test module (PowerShell 7)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module Pester -RequiredVersion 5.7.1 -Force
