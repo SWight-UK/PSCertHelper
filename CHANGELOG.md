@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 - Added a readable default console summary and tabbed GUI report sections.
   Refreshed text exports and clarified local expiry times and full-day rounding.
@@ -21,8 +21,8 @@
 - Added empty-export and multiple-report JSON regression tests.
 - Documented local testing, timeout limits, report interpretation, and PFX password disposal.
 
-## 1.0.0
+## 1.0.0 (tag only)
 
-- Initial release with public certificate, PFX/P12, Windows store, and HTTPS endpoint inspection.
+- Initial repository tag with public certificate, PFX/P12, Windows store, and HTTPS endpoint inspection.
 - Text, JSON, and CSV report exports.
 - Windows Forms graphical interface.
