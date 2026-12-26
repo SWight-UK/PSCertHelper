@@ -6,27 +6,36 @@ if ($env:OS -ne 'Windows_NT') {
 
 $endpointSource = @'
 using System;
+using System.Collections.Generic;
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
-namespace PSCertHelper {
+namespace PSCertHelperV1 {
     public sealed class EndpointResult {
         public X509Certificate2 Certificate;
         public SslPolicyErrors PolicyErrors;
         public string HandshakeError;
+        public string RemoteAddress;
+        public string NegotiatedProtocol;
     }
     public static class EndpointProbe {
-        public static EndpointResult Inspect(string host, int port, int timeoutMilliseconds) {
+        public static EndpointResult Inspect(string host, string address, int port, int timeoutMilliseconds) {
             var result = new EndpointResult();
-            using (var client = new TcpClient()) {
-                var connect = client.BeginConnect(host, port, null, null);
+            IPAddress target = String.IsNullOrEmpty(address) ? null : IPAddress.Parse(address);
+            using (var client = target == null ? new TcpClient() : new TcpClient(target.AddressFamily)) {
+                var connect = String.IsNullOrEmpty(address)
+                    ? client.BeginConnect(host, port, null, null)
+                    : client.BeginConnect(target, port, null, null);
                 using (connect.AsyncWaitHandle) {
                     if (!connect.AsyncWaitHandle.WaitOne(timeoutMilliseconds))
                         throw new TimeoutException("The TCP connection timed out.");
                     client.EndConnect(connect);
                 }
+                result.RemoteAddress = ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
                 RemoteCertificateValidationCallback callback = (sender, certificate, chain, errors) => {
                     result.PolicyErrors = errors;
                     if (certificate != null)
@@ -41,7 +50,10 @@ namespace PSCertHelper {
                                 throw new TimeoutException("The TLS handshake timed out.");
                             result.HandshakeError = "The TLS handshake timed out after receiving a certificate.";
                         } else {
-                            try { ssl.EndAuthenticateAsClient(auth); }
+                            try {
+                                ssl.EndAuthenticateAsClient(auth);
+                                result.NegotiatedProtocol = ssl.SslProtocol.ToString();
+                            }
                             catch (Exception ex) {
                                 if (result.Certificate == null) throw;
                                 result.HandshakeError = ex.Message;
@@ -55,10 +67,68 @@ namespace PSCertHelper {
             return result;
         }
     }
+    public sealed class AlternativeName {
+        public string Type { get; set; }
+        public string Value { get; set; }
+    }
+    public static class AlternativeNameReader {
+        private static int ReadLength(byte[] data, ref int offset, int limit) {
+            if (offset >= limit) throw new FormatException("Invalid SAN extension length.");
+            int length = data[offset++];
+            if ((length & 0x80) == 0) return length;
+            int count = length & 0x7f;
+            if (count == 0 || count > 4 || count > limit - offset)
+                throw new FormatException("Invalid SAN extension length.");
+            long value = 0;
+            for (int i = 0; i < count; i++) value = (value << 8) | data[offset++];
+            if (value > Int32.MaxValue) throw new FormatException("Invalid SAN extension length.");
+            return (int)value;
+        }
+        public static AlternativeName[] Read(byte[] data) {
+            int offset = 0;
+            if (data.Length == 0 || data[offset++] != 0x30) throw new FormatException("Invalid SAN extension.");
+            int sequenceLength = ReadLength(data, ref offset, data.Length);
+            if (sequenceLength != data.Length - offset) throw new FormatException("Invalid SAN extension.");
+            var names = new List<AlternativeName>();
+            while (offset < data.Length) {
+                int tag = data[offset++];
+                int length = ReadLength(data, ref offset, data.Length);
+                if (length > data.Length - offset) throw new FormatException("Invalid SAN extension.");
+                string type;
+                string value;
+                if (tag == 0x81 || tag == 0x82 || tag == 0x86) {
+                    type = tag == 0x81 ? "Email" : tag == 0x82 ? "DNS" : "URI";
+                    for (int i = offset; i < offset + length; i++)
+                        if (data[i] > 127) throw new FormatException("Invalid SAN IA5 string.");
+                    value = Encoding.ASCII.GetString(data, offset, length);
+                } else if (tag == 0x87 && (length == 4 || length == 16)) {
+                    type = "IP";
+                    byte[] addressBytes = new byte[length];
+                    Buffer.BlockCopy(data, offset, addressBytes, 0, length);
+                    value = new IPAddress(addressBytes).ToString();
+                } else {
+                    type = "Other:0x" + tag.ToString("X2");
+                    value = Convert.ToBase64String(data, offset, length);
+                }
+                names.Add(new AlternativeName { Type = type, Value = value });
+                offset += length;
+            }
+            return names.ToArray();
+        }
+    }
 }
 '@
-if (-not ('PSCertHelper.EndpointProbe' -as [type])) {
+if (-not ('PSCertHelperV1.EndpointProbe' -as [type])) {
     Add-Type -TypeDefinition $endpointSource -IgnoreWarnings -WarningAction SilentlyContinue
+}
+
+function Get-ExpiryDetail {
+    param([DateTime] $Now, [DateTime] $NotAfter, [int] $WarningDays)
+    $remaining = $NotAfter.ToUniversalTime() - $Now.ToUniversalTime()
+    [pscustomobject]@{
+        DaysRemaining = [int] [math]::Floor($remaining.TotalDays)
+        Warning = $remaining.TotalSeconds -ge 0 -and $remaining.TotalDays -le $WarningDays
+    }
 }
 
 function Get-InspectionResult {
@@ -67,6 +137,7 @@ function Get-InspectionResult {
         [Parameter(Mandatory)] [string] $Source,
         [Parameter(Mandatory)] [string] $PrivateKeyAvailability,
         [switch] $OnlineRevocation,
+        [int] $ExpiryWarningDays = 60,
         [AllowNull()] $Endpoint
     )
 
@@ -83,7 +154,11 @@ function Get-InspectionResult {
     $extendedKeyUsage = @()
     foreach ($extension in $Certificate.Extensions) {
         switch ($extension.Oid.Value) {
-            '2.5.29.17' { $san += $extension.Format($true).Trim() }
+            '2.5.29.17' {
+                $san += @([PSCertHelperV1.AlternativeNameReader]::Read($extension.RawData) | ForEach-Object {
+                    [pscustomobject]@{ Type = $_.Type; Value = $_.Value }
+                })
+            }
             '2.5.29.15' { $keyUsage += $extension.Format($true).Trim() }
             '2.5.29.37' { $extendedKeyUsage += $extension.Format($true).Trim() }
         }
@@ -120,6 +195,10 @@ function Get-InspectionResult {
             [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation
         $incomplete = [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain -bor
             [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot
+        for ($index = 0; $index -lt $elements.Count; $index++) {
+            $role = if ($index -eq 0) { 'Leaf' } elseif ($index -eq $elements.Count - 1 -and -not ($flags -band [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain)) { 'ChainTerminus' } else { 'Intermediate' }
+            $elements[$index] | Add-Member -NotePropertyName Role -NotePropertyValue $role
+        }
         $revocation = if ($flags -band $revoked) {
             [pscustomobject]@{ Status = 'Failure'; Explanation = 'A certificate in the chain is reported revoked.' }
         } elseif (($flags -band $unknownRevocation) -or ($flags -band $incomplete)) {
@@ -174,8 +253,47 @@ function Get-InspectionResult {
         }
         $downloadNote += ' The TLS handshake uses platform validation and may perform network retrieval even in offline mode.'
     }
+    $expiry = Get-ExpiryDetail -Now $now -NotAfter $Certificate.NotAfter -WarningDays $ExpiryWarningDays
+    $keySize = $null
+    try {
+        $publicKey = $Certificate.PublicKey.Key
+        if ($null -ne $publicKey) {
+            try { $keySize = $publicKey.KeySize } finally { $publicKey.Dispose() }
+        }
+    } catch [System.Security.Cryptography.CryptographicException] {
+        $keySize = $null
+    } catch [System.NotSupportedException] {
+        $keySize = $null
+    }
+    $reasons = @(
+        @{ Check = $dateState; Code = if ($now -lt $Certificate.NotBefore) { 'NotYetValid' } elseif ($now -gt $Certificate.NotAfter) { 'Expired' } else { 'WithinValidity' } }
+        @{ Check = $hostname; Code = if ($null -eq $Endpoint) { 'NotChecked' } elseif ($hostname.Status -eq 'Failure') { 'NameMismatch' } else { 'NameMatched' } }
+        @{ Check = $transport; Code = if ($null -eq $Endpoint) { 'NotChecked' } elseif ($transport.Status -eq 'Failure') { 'HandshakeFailed' } else { 'HandshakeCompleted' } }
+        @{ Check = $tlsValidation; Code = if ($null -eq $Endpoint) { 'NotChecked' } elseif ($tlsValidation.Status -eq 'Failure') { 'TlsPolicyErrors' } else { 'TlsPolicyValid' } }
+        @{ Check = $chainCheck; Code = if ($chainBuilt) { 'ChainValid' } elseif ($chainCheck.Status -eq 'Unknown') { 'RevocationUnknown' } else { 'ChainInvalid' } }
+        @{ Check = $trust; Code = if ($trust.Status -eq 'Success') { 'ChainTrusted' } elseif ($trust.Status -eq 'Failure') { 'UntrustedRoot' } else { 'TrustUndetermined' } }
+        @{ Check = $revocation; Code = if ($revocation.Status -eq 'Success') { 'NoRevocationFailure' } elseif ($revocation.Status -eq 'Failure') { 'Revoked' } else { 'RevocationUnknown' } }
+    )
+    foreach ($reason in $reasons) {
+        $reason.Check | Add-Member -NotePropertyName ReasonCode -NotePropertyValue $reason.Code
+    }
+    $expiryWarning = $expiry.Warning
+    $guidance = [Collections.Generic.List[string]]::new()
+    if ($dateState.ReasonCode -eq 'Expired') { $guidance.Add('Coordinate replacement of the expired certificate.') }
+    if ($dateState.ReasonCode -eq 'NotYetValid') { $guidance.Add('Check the system clock and the certificate validity start date.') }
+    if ($expiryWarning) { $guidance.Add("Plan renewal: the certificate expires within $ExpiryWarningDays days.") }
+    if ($hostname.ReasonCode -eq 'NameMismatch') { $guidance.Add('Compare the requested hostname with the certificate names and review endpoint configuration.') }
+    if ($flags -band [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain) { $guidance.Add('Investigate the missing issuer in the Windows-built chain; this does not establish what the server sent.') }
+    if ($trust.ReasonCode -eq 'UntrustedRoot') { $guidance.Add('Review the issuing root and local trust configuration through your approved process.') }
+    if ($revocation.ReasonCode -eq 'Revoked') { $guidance.Add('Coordinate replacement of the revoked certificate with its issuer.') }
+    if ($revocation.ReasonCode -eq 'RevocationUnknown') { $guidance.Add('Confirm revocation status through an approved CA validation process.') }
+    $guidance.Add('Identify the certificate owner, issuing CA, renewal process, and required names and usages.')
+    $guidance.Add('Coordinate installation and any binding or service changes separately, then verify the application.')
+    $guidance.Add('This report does not prove an application binding or that a private key is usable.')
     [pscustomobject]@{
         PSTypeName = 'PSCertHelper.Inspection'
+        SchemaVersion = '1.0'
+        ModuleVersion = $ExecutionContext.SessionState.Module.Version.ToString()
         Source = $Source
         InspectedAt = [DateTimeOffset]::Now.ToString('o')
         Subject = $Certificate.Subject
@@ -184,11 +302,15 @@ function Get-InspectionResult {
         SerialNumber = $Certificate.SerialNumber
         NotBefore = $Certificate.NotBefore.ToString('o')
         NotAfter = $Certificate.NotAfter.ToString('o')
+        DaysRemaining = $expiry.DaysRemaining
+        ExpiryWarningDays = $ExpiryWarningDays
+        ExpiryWarning = $expiryWarning
         SubjectAlternativeNames = $san
         KeyUsage = $keyUsage
         ExtendedKeyUsage = $extendedKeyUsage
         PublicKeyAlgorithm = $Certificate.PublicKey.Oid.FriendlyName
         PublicKeyAlgorithmOid = $Certificate.PublicKey.Oid.Value
+        PublicKeySize = $keySize
         SignatureAlgorithm = $Certificate.SignatureAlgorithm.FriendlyName
         SignatureAlgorithmOid = $Certificate.SignatureAlgorithm.Value
         PrivateKeyAvailability = $PrivateKeyAvailability
@@ -200,15 +322,22 @@ function Get-InspectionResult {
         Trust = $trust
         ChainStatus = $statuses
         ChainElements = $elements
+        ChainEvidence = 'Windows-built chain; not necessarily the chain sent by the server.'
+        ServerPresentedChain = 'Unknown; the server-presented chain is not captured.'
+        ChainPolicy = [pscustomobject]@{
+            RevocationMode = if ($OnlineRevocation) { 'Online' } else { 'Offline' }
+            RevocationFlag = 'ExcludeRoot'
+            VerificationTime = $now.ToString('o')
+            CertificateDownloadsDisabled = $downloadsDisabled
+        }
+        Endpoint = if ($null -ne $Endpoint) { [pscustomobject]@{
+            RemoteAddress = $Endpoint.RemoteAddress
+            NegotiatedProtocol = if ($Endpoint.NegotiatedProtocol) { $Endpoint.NegotiatedProtocol } else { 'Unknown' }
+        } } else { $null }
         Revocation = $revocation
         RevocationMode = if ($OnlineRevocation) { 'Online' } else { 'Offline' }
         NetworkLimitations = $downloadNote
-        Guidance = @(
-            'Identify the certificate owner, issuing CA, renewal process, and required names and usages.',
-            'Arrange renewal with the issuing CA before expiry; verify the replacement and its chain.',
-            'Coordinate installation and any binding or service changes separately, then verify the application.',
-            'This report does not prove an application binding or that a private key is usable.'
-        )
+        Guidance = $guidance.ToArray()
     }
 }
 
@@ -224,6 +353,11 @@ function Get-PSCertInspection {
     HTTPS inspection accepts certificate validation errors to obtain the certificate; review the
     reported TLS validation result. The handshake may perform network retrieval even in offline mode.
     No application data is sent, and no certificates or stores are modified.
+    The default console view shows a summary, including expiry in local time with its UTC offset.
+    Days remaining is rounded down to full days. The returned object retains all report properties;
+    pipe it to Format-List * to display them, or use the object directly for automation and exports.
+    Chain details describe the Windows-built chain, not necessarily the chain sent by the server.
+    Individual inspection errors identify the target and are non-terminating by default.
     .PARAMETER StoreLocation
     Explicit Windows certificate store location.
     .PARAMETER StoreName
@@ -239,13 +373,19 @@ function Get-PSCertInspection {
     PFX password supplied as a SecureString. Do not put passwords in command history.
     The caller owns this SecureString and should dispose it after inspection.
     .PARAMETER HostName
-    HTTPS DNS name or IP address, without a scheme.
+    HTTPS DNS name or IP address, without a scheme, path, or port.
     .PARAMETER Port
     HTTPS TCP port, default 443.
     .PARAMETER TimeoutSeconds
     Timeout in seconds, from 1 to 300, default 15. Applied separately to the TCP connection
     and TLS authentication waits. This is not an overall inspection deadline; chain and
     revocation checks may take additional time.
+    .PARAMETER IPAddress
+    Optional IPv4 or IPv6 address to connect to while retaining HostName for TLS name validation
+    and, for a DNS hostname, SNI.
+    .PARAMETER ExpiryWarningDays
+    Mark certificates with a non-negative remaining lifetime of at most this many days; 0-36500,
+    default 60. The warning uses the precise remaining lifetime and does not change validity.
     .PARAMETER OnlineRevocation
     Allow online chain and revocation checks, which may contact CA infrastructure.
     .EXAMPLE
@@ -273,6 +413,19 @@ function Get-PSCertInspection {
     Get-PSCertInspection -Path .\server.cer -OnlineRevocation
 
     Allow online revocation checks while building the chain.
+    .EXAMPLE
+    @('.\server.cer', '.\client.cer') | Get-PSCertInspection
+
+    Inspect multiple public certificate files, continuing after individual non-terminating errors.
+    .INPUTS
+    System.String
+
+    Public certificate file paths can be piped by value.
+    .INPUTS
+    System.Management.Automation.PSObject
+
+    Objects can provide parameter values by property name. Select an appropriate parameter set
+    explicitly when the input alone does not distinguish it from the default file parameter set.
     .OUTPUTS
     PSCertHelper.Inspection
 
@@ -282,29 +435,35 @@ function Get-PSCertInspection {
     certificate an application is configured to use.
     Unknown is inconclusive, not successful. Trust succeeds only when Windows validates the chain
     under the selected policy; review the separate validity, chain, revocation and TLS results.
+    The server-presented chain is not captured, and one negotiated TLS protocol does not enumerate
+    every protocol supported by the endpoint.
     #>
     [CmdletBinding(DefaultParameterSetName = 'File')]
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Store')]
+        [Parameter(Mandatory, ParameterSetName = 'Store', ValueFromPipelineByPropertyName)]
         [ValidateSet('CurrentUser', 'LocalMachine')] [string] $StoreLocation,
-        [Parameter(Mandatory, ParameterSetName = 'Store')]
+        [Parameter(Mandatory, ParameterSetName = 'Store', ValueFromPipelineByPropertyName)]
         [ValidateNotNullOrEmpty()] [string] $StoreName,
-        [Parameter(Mandatory, ParameterSetName = 'Store')]
+        [Parameter(Mandatory, ParameterSetName = 'Store', ValueFromPipelineByPropertyName)]
         [ValidateNotNullOrEmpty()] [string] $Thumbprint,
-        [Parameter(Mandatory, ParameterSetName = 'File')]
+        [Parameter(Mandatory, ParameterSetName = 'File', ValueFromPipeline, ValueFromPipelineByPropertyName)]
         [ValidateNotNullOrEmpty()] [string] $Path,
-        [Parameter(Mandatory, ParameterSetName = 'Pfx')]
+        [Parameter(Mandatory, ParameterSetName = 'Pfx', ValueFromPipelineByPropertyName)]
         [ValidateNotNullOrEmpty()] [string] $PfxPath,
         [Parameter(Mandatory, ParameterSetName = 'Pfx')]
         [Security.SecureString] $Password,
-        [Parameter(Mandatory, ParameterSetName = 'Endpoint')]
+        [Parameter(Mandatory, ParameterSetName = 'Endpoint', ValueFromPipelineByPropertyName)]
         [ValidateNotNullOrEmpty()] [string] $HostName,
-        [Parameter(ParameterSetName = 'Endpoint')]
+        [Parameter(ParameterSetName = 'Endpoint', ValueFromPipelineByPropertyName)]
         [ValidateRange(1, 65535)] [int] $Port = 443,
         [Parameter(ParameterSetName = 'Endpoint')]
         [ValidateRange(1, 300)] [int] $TimeoutSeconds = 15,
+        [Parameter(ParameterSetName = 'Endpoint', ValueFromPipelineByPropertyName)]
+        [Net.IPAddress] $IPAddress,
+        [ValidateRange(0, 36500)] [int] $ExpiryWarningDays = 60,
         [switch] $OnlineRevocation
     )
+    process {
     $certificate = $null
     $store = $null
     $storeCertificates = $null
@@ -356,18 +515,28 @@ function Get-PSCertInspection {
             }
             'Endpoint' {
                 if ($HostName -match '[/\\\s?#]' -or $HostName -match '://') { throw 'Specify a host name or IP address without a URL, path, or port.' }
-                $endpoint = [PSCertHelper.EndpointProbe]::Inspect($HostName, $Port, $TimeoutSeconds * 1000)
+                $endpoint = [PSCertHelperV1.EndpointProbe]::Inspect($HostName, [string] $IPAddress, $Port, $TimeoutSeconds * 1000)
                 $certificate = $endpoint.Certificate
                 $source = "HTTPS endpoint: $($HostName):$Port"
                 $privateKey = 'Unknown; a TLS certificate does not reveal the server private key.'
             }
         }
-        Get-InspectionResult -Certificate $certificate -Source $source -PrivateKeyAvailability $privateKey -OnlineRevocation:$OnlineRevocation -Endpoint $endpoint
+        Get-InspectionResult -Certificate $certificate -Source $source -PrivateKeyAvailability $privateKey -OnlineRevocation:$OnlineRevocation -ExpiryWarningDays $ExpiryWarningDays -Endpoint $endpoint
+    } catch {
+        $target = switch ($PSCmdlet.ParameterSetName) {
+            'Store' { "$StoreLocation\$StoreName ($Thumbprint)" }
+            'File' { $Path }
+            'Pfx' { $PfxPath }
+            'Endpoint' { "$($HostName):$Port" }
+        }
+        $exception = [InvalidOperationException]::new("Inspection failed for '$target': $($_.Exception.Message)", $_.Exception)
+        $PSCmdlet.WriteError([Management.Automation.ErrorRecord]::new($exception, 'PSCertInspectionFailed', [Management.Automation.ErrorCategory]::InvalidOperation, $target))
     } finally {
         if ($null -ne $storeCertificates) {
             foreach ($storedCertificate in $storeCertificates) { $storedCertificate.Dispose() }
         } elseif ($null -ne $certificate) { $certificate.Dispose() }
         if ($null -ne $store) { $store.Close(); $store.Dispose() }
+    }
     }
 }
 
@@ -380,7 +549,8 @@ function Export-PSCertReport {
     Text uses the same readable layout as the graphical interface. JSON contains an array of reports;
     CSV represents nested fields as JSON text. The destination is overwritten if it exists. No private
     keys or PFX passwords are exported. At least one inspection result is required; an empty
-    export fails rather than creating an empty report.
+    export fails rather than creating an empty report. Failed-target errors are not included in
+    exports. CSV fields derived from certificates are untrusted; take care in spreadsheet applications.
     .PARAMETER InputObject
     One PSCertHelper inspection result, accepted directly or from the pipeline. Pipeline results are
     collected and written together to the destination.
@@ -409,7 +579,7 @@ function Export-PSCertReport {
     .OUTPUTS
     None
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param(
         [Parameter(ValueFromPipeline)] [AllowNull()] [psobject] $InputObject,
         [Parameter(Mandatory)] [string] $Path,
@@ -427,6 +597,7 @@ function Export-PSCertReport {
         if ($reports.Count -eq 0) {
             throw 'At least one PSCertHelper inspection result is required.'
         }
+        if (-not $PSCmdlet.ShouldProcess($Path, "Export $Format certificate report")) { return }
         Write-Warning 'Reports can contain sensitive certificate and endpoint details. Protect the output file.'
         switch ($Format) {
             'Json' { ConvertTo-Json -InputObject @($reports.ToArray()) -Depth 12 | Set-Content -LiteralPath $Path -Encoding UTF8 }

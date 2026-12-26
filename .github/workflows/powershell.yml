@@ -1,4 +1,6 @@
 name: PowerShell module CI
+permissions:
+  contents: read
 
 on:
   push:
@@ -21,13 +23,74 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install validation tools
-        shell: pwsh
+        shell: ${{ matrix.shell }}
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module Pester,PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force
 
       - name: Validate and test module
         shell: ${{ matrix.shell }}
         run: |
           $ErrorActionPreference = 'Stop'
+          Import-Module Pester -RequiredVersion 5.7.1 -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force
           & ./build.ps1
+
+      - name: Upload validated module
+        if: matrix.shell == 'pwsh' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-module
+          path: build/PSCertHelper/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    environment: psgallery
+    steps:
+      - name: Verify environment protection
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+          }
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/environments/psgallery"
+          $environment = Invoke-RestMethod -Uri $uri -Headers $headers -ErrorAction Stop
+          $reviewers = @($environment.protection_rules | Where-Object {
+            $_.type -eq 'required_reviewers' -and @($_.reviewers | Where-Object { $null -ne $_ }).Count -gt 0
+          })
+          if ($reviewers.Count -eq 0) { throw 'The psgallery environment must require at least one reviewer.' }
+
+      - name: Download validated module
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-module
+          path: PSCertHelper
+
+      - name: Validate release and publish
+        shell: pwsh
+        env:
+          PSGALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:PSGALLERY_API_KEY)) { throw 'Configure the PSGALLERY_API_KEY environment secret.' }
+          $path = Join-Path $PWD 'PSCertHelper'
+          $manifest = Test-ModuleManifest -Path (Join-Path $path 'PSCertHelper.psd1')
+          if ($env:RELEASE_TAG -cne "v$($manifest.Version)") { throw 'Release tag must match the manifest version.' }
+          $uri = "https://www.powershellgallery.com/api/v2/Packages(Id='PSCertHelper',Version='$($manifest.Version)')"
+          try {
+            $null = Invoke-RestMethod -Uri $uri -ErrorAction Stop
+            throw 'This module version already exists in PowerShell Gallery.'
+          } catch {
+            if ($_.Exception.Response.StatusCode -ne 404) { throw }
+          }
+          Publish-Module -Path $path -NuGetApiKey $env:PSGALLERY_API_KEY -WhatIf -Verbose
+          Publish-Module -Path $path -NuGetApiKey $env:PSGALLERY_API_KEY -ErrorAction Stop
