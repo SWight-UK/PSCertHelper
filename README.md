@@ -220,7 +220,7 @@ See the [changelog](CHANGELOG.md) for release history and unreleased changes.
 
 ## Gallery release process
 
-Before enabling releases, configure the GitHub environment named `psgallery`
+Before enabling releases, configure the GitHub environment named `release`
 with required reviewers and an environment secret named `PSGALLERY_API_KEY`.
 Protect the API key, restrict who can modify the environment and release tags,
 and rotate the key as needed. Environment protection must be configured in
