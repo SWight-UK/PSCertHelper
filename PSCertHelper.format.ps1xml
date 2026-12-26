@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+  <ViewDefinitions>
+    <View>
+      <Name>PSCertHelper.Inspection.Summary</Name>
+      <ViewSelectedBy>
+        <TypeName>PSCertHelper.Inspection</TypeName>
+      </ViewSelectedBy>
+      <ListControl>
+        <ListEntries>
+          <ListEntry>
+            <ListItems>
+              <ListItem><Label>Source</Label><PropertyName>Source</PropertyName></ListItem>
+              <ListItem><Label>Subject</Label><PropertyName>Subject</PropertyName></ListItem>
+              <ListItem><Label>Issuer</Label><PropertyName>Issuer</PropertyName></ListItem>
+              <ListItem>
+                <Label>Expires (local)</Label>
+                <ScriptBlock>([DateTimeOffset]::Parse($_.NotAfter, [Globalization.CultureInfo]::InvariantCulture)).ToLocalTime().ToString('dd MMM yyyy HH:mm:ss zzz', [Globalization.CultureInfo]::CurrentCulture)</ScriptBlock>
+              </ListItem>
+              <ListItem>
+                <Label>Expiry</Label>
+                <ScriptBlock>if ($_.Validity.ReasonCode -eq 'Expired') { 'Expired' } elseif ($_.DaysRemaining -eq 0) { 'Less than one full day remaining' } elseif ($_.DaysRemaining -eq 1) { '1 full day remaining' } else { "$($_.DaysRemaining) full days remaining" }</ScriptBlock>
+              </ListItem>
+              <ListItem>
+                <Label>Renewal threshold</Label>
+                <ScriptBlock>if ($_.Validity.ReasonCode -eq 'Expired') { 'Not applicable (expired)' } elseif ($_.ExpiryWarning) { "Warning ($($_.ExpiryWarningDays) days)" } else { "No warning ($($_.ExpiryWarningDays) days)" }</ScriptBlock>
+              </ListItem>
+              <ListItem><Label>Validity</Label><ScriptBlock>"$($_.Validity.Status) - $($_.Validity.Explanation)"</ScriptBlock></ListItem>
+              <ListItem><Label>Hostname</Label><ScriptBlock>"$($_.Hostname.Status) - $($_.Hostname.Explanation)"</ScriptBlock></ListItem>
+              <ListItem><Label>TLS handshake</Label><ScriptBlock>"$($_.Handshake.Status) - $($_.Handshake.Explanation)"</ScriptBlock></ListItem>
+              <ListItem><Label>TLS validation</Label><ScriptBlock>"$($_.TlsValidation.Status) - $($_.TlsValidation.Explanation)"</ScriptBlock></ListItem>
+              <ListItem><Label>Chain</Label><ScriptBlock>"$($_.Chain.Status) - $($_.Chain.Explanation)"</ScriptBlock></ListItem>
+              <ListItem><Label>Trust</Label><ScriptBlock>"$($_.Trust.Status) - $($_.Trust.Explanation)"</ScriptBlock></ListItem>
+              <ListItem><Label>Revocation</Label><ScriptBlock>"$($_.Revocation.Status) - $($_.Revocation.Explanation)"</ScriptBlock></ListItem>
+            </ListItems>
+          </ListEntry>
+        </ListEntries>
+      </ListControl>
+    </View>
+  </ViewDefinitions>
+</Configuration>

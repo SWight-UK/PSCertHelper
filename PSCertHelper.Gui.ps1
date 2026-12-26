@@ -1,13 +1,34 @@
-function Format-PSCertDisplay {
+function Get-PSCertDisplaySection {
     param([Parameter(Mandatory)] [psobject] $Report)
 
-    $lines = [Collections.Generic.List[string]]::new()
-    $lines.Add('CERTIFICATE INSPECTION')
-    $lines.Add("Source: $($Report.Source)")
-    $lines.Add("Inspected: $($Report.InspectedAt)")
-    $lines.Add('')
-    $lines.Add('RESULTS')
-    foreach ($check in @(
+    $summary = [Collections.Generic.List[string]]::new()
+    $summary.Add('CERTIFICATE INSPECTION')
+    $summary.Add("Source: $($Report.Source)")
+    $summary.Add("Subject: $($Report.Subject)")
+    $summary.Add("Issuer: $($Report.Issuer)")
+    $expiry = [DateTimeOffset]::Parse($Report.NotAfter, [Globalization.CultureInfo]::InvariantCulture).ToLocalTime()
+    $summary.Add("Expires (local): $($expiry.ToString('dd MMM yyyy HH:mm:ss zzz', [Globalization.CultureInfo]::CurrentCulture))")
+    $remaining = if ($Report.Validity.ReasonCode -eq 'Expired') {
+        'Expired'
+    } elseif ($Report.DaysRemaining -eq 0) {
+        'Less than one full day remaining'
+    } elseif ($Report.DaysRemaining -eq 1) {
+        '1 full day remaining'
+    } else {
+        "$($Report.DaysRemaining) full days remaining"
+    }
+    $summary.Add("Expiry: $remaining")
+    $warning = if ($Report.Validity.ReasonCode -eq 'Expired') {
+        'Not applicable (expired)'
+    } elseif ($Report.ExpiryWarning) {
+        "Warning ($($Report.ExpiryWarningDays) days)"
+    } else {
+        "No warning ($($Report.ExpiryWarningDays) days)"
+    }
+    $summary.Add("Renewal threshold: $warning")
+    $summary.Add('')
+    $summary.Add('CHECKS')
+    $checks = @(
         @{ Name = 'Validity'; Value = $Report.Validity }
         @{ Name = 'Hostname'; Value = $Report.Hostname }
         @{ Name = 'TLS handshake'; Value = $Report.Handshake }
@@ -15,103 +36,128 @@ function Format-PSCertDisplay {
         @{ Name = 'Chain'; Value = $Report.Chain }
         @{ Name = 'Trust'; Value = $Report.Trust }
         @{ Name = 'Revocation'; Value = $Report.Revocation }
-    )) {
-        $lines.Add("$($check.Name): $($check.Value.Status) - $($check.Value.Explanation)")
+    )
+    foreach ($check in $checks) {
+        $summary.Add("$($check.Name): $($check.Value.Status) - $($check.Value.Explanation)")
     }
-    $lines.Add("Revocation mode: $($Report.RevocationMode)")
-    $lines.Add("Network limitations: $($Report.NetworkLimitations)")
-    $lines.Add('')
-    $lines.Add('CERTIFICATE DETAILS')
-    $lines.Add("Subject: $($Report.Subject)")
-    $lines.Add("Issuer: $($Report.Issuer)")
-    $lines.Add("Thumbprint: $($Report.Thumbprint)")
-    $lines.Add("Serial number: $($Report.SerialNumber)")
-    $lines.Add("Not valid before: $($Report.NotBefore)")
-    $lines.Add("Not valid after: $($Report.NotAfter)")
-    $lines.Add("Public key algorithm: $($Report.PublicKeyAlgorithm) ($($Report.PublicKeyAlgorithmOid))")
-    $lines.Add("Signature algorithm: $($Report.SignatureAlgorithm) ($($Report.SignatureAlgorithmOid))")
-    $lines.Add("Private key: $($Report.PrivateKeyAvailability)")
+    $details = [Collections.Generic.List[string]]::new()
+    $details.Add('CERTIFICATE DETAILS')
+    $details.Add("Source: $($Report.Source)")
+    $details.Add("Report schema: $($Report.SchemaVersion)")
+    $details.Add("Module version: $($Report.ModuleVersion)")
+    $details.Add("Inspected (ISO 8601): $($Report.InspectedAt)")
+    $details.Add("Subject: $($Report.Subject)")
+    $details.Add("Issuer: $($Report.Issuer)")
+    $details.Add("Thumbprint: $($Report.Thumbprint)")
+    $details.Add("Serial number: $($Report.SerialNumber)")
+    $details.Add("Not valid before (ISO 8601): $($Report.NotBefore)")
+    $details.Add("Not valid after (ISO 8601): $($Report.NotAfter)")
+    $details.Add("Days remaining (rounded down): $($Report.DaysRemaining)")
+    $details.Add("Expiry warning within $($Report.ExpiryWarningDays) days: $($Report.ExpiryWarning)")
+    $details.Add("Public key algorithm: $($Report.PublicKeyAlgorithm) ($($Report.PublicKeyAlgorithmOid))")
+    $details.Add("Public key size: $($Report.PublicKeySize)")
+    $details.Add("Signature algorithm: $($Report.SignatureAlgorithm) ($($Report.SignatureAlgorithmOid))")
+    $details.Add("Private key: $($Report.PrivateKeyAvailability)")
+    foreach ($check in $checks) {
+        $details.Add("$($check.Name) reason code: $($check.Value.ReasonCode)")
+    }
     foreach ($section in @(
         @{ Name = 'Subject alternative names'; Values = @($Report.SubjectAlternativeNames) }
         @{ Name = 'Key usage'; Values = @($Report.KeyUsage) }
         @{ Name = 'Extended key usage'; Values = @($Report.ExtendedKeyUsage) }
     )) {
-        $lines.Add("$($section.Name):")
-        if ($section.Values.Count -eq 0) { $lines.Add('  Not listed in the certificate.') }
-        foreach ($value in $section.Values) { $lines.Add("  $value") }
+        $details.Add("$($section.Name):")
+        if ($section.Values.Count -eq 0) { $details.Add('  Not listed in the certificate.') }
+        foreach ($value in $section.Values) {
+            if ($section.Name -eq 'Subject alternative names') { $details.Add("  $($value.Type): $($value.Value)") }
+            else { $details.Add("  $value") }
+        }
     }
-    $lines.Add('')
-    $lines.Add('CHAIN DETAILS')
-    $lines.Add('ChainElements:')
+    if ($null -ne $Report.Endpoint) {
+        $details.Add("Connected address: $($Report.Endpoint.RemoteAddress)")
+        $details.Add("Negotiated TLS protocol: $($Report.Endpoint.NegotiatedProtocol)")
+    }
+    $chain = [Collections.Generic.List[string]]::new()
+    $chain.Add('CHAIN DETAILS')
+    $chain.Add("Source: $($Report.Source)")
+    $chain.Add($Report.ChainEvidence)
+    $chain.Add("Server-presented chain: $($Report.ServerPresentedChain)")
+    $chain.Add("Revocation mode: $($Report.RevocationMode)")
+    $chain.Add("Revocation scope: $($Report.ChainPolicy.RevocationFlag)")
+    $chain.Add("Verification time (ISO 8601): $($Report.ChainPolicy.VerificationTime)")
+    $chain.Add("Certificate downloads disabled: $($Report.ChainPolicy.CertificateDownloadsDisabled)")
+    $chain.Add("Network limitations: $($Report.NetworkLimitations)")
+    $chain.Add('ChainElements:')
     $chainElements = @($Report.ChainElements)
-    if ($chainElements.Count -eq 0) { $lines.Add('No chain elements were available.') }
+    if ($chainElements.Count -eq 0) { $chain.Add('No chain elements were available.') }
     $chainIncomplete = @($Report.ChainStatus | Where-Object Code -eq 'PartialChain').Count -gt 0
     $intermediateNumber = 0
     for ($index = 0; $index -lt $chainElements.Count; $index++) {
         $element = $chainElements[$index]
         if ($index -eq 0 -and $chainElements.Count -eq 1) {
-            $role = if (-not $chainIncomplete) { 'Leaf / root certificate (chain terminus)' } else { 'Leaf certificate' }
+            $role = if (-not $chainIncomplete -and $element.Subject -eq $element.Issuer) {
+                'Leaf certificate / self-issued chain terminus (root candidate)'
+            } elseif (-not $chainIncomplete) {
+                'Leaf certificate / chain terminus (root not established)'
+            } else { 'Leaf certificate' }
         } elseif ($index -eq 0) {
             $role = 'Leaf certificate'
         } elseif ($index -eq ($chainElements.Count - 1) -and -not $chainIncomplete) {
-            $role = 'Root certificate (chain terminus)'
+            $role = if ($element.Subject -eq $element.Issuer) {
+                'Self-issued chain terminus (root candidate)'
+            } else {
+                'Chain terminus (root not established)'
+            }
         } else {
             $intermediateNumber++
             $role = "Intermediate certificate $intermediateNumber"
         }
-        $lines.Add($role)
-        $lines.Add("Subject: $($element.Subject)")
-        $lines.Add("  Issuer: $($element.Issuer)")
-        $lines.Add("  Thumbprint: $($element.Thumbprint)")
+        $chain.Add($role)
+        $chain.Add("  Subject: $($element.Subject)")
+        $chain.Add("  Issuer: $($element.Issuer)")
+        $chain.Add("  Thumbprint: $($element.Thumbprint)")
         foreach ($chainStatus in $element.Status) {
-            $lines.Add("  $($chainStatus.Code): $($chainStatus.Description)")
+            $chain.Add("  $($chainStatus.Code): $($chainStatus.Description)")
         }
     }
     if ($chainIncomplete) {
-        $lines.Add('Root certificate: Not present in the reported chain.')
+        $chain.Add('Root certificate: Not present in the reported chain.')
     }
     foreach ($chainStatus in $Report.ChainStatus) {
-        $lines.Add("Chain status - $($chainStatus.Code): $($chainStatus.Description)")
+        $chain.Add("Chain status - $($chainStatus.Code): $($chainStatus.Description)")
     }
-    $lines.Add('')
-    $lines.Add('RENEWAL CHECKLIST')
-    foreach ($guidance in $Report.Guidance) { $lines.Add("- $guidance") }
-    return $lines -join "`r`n"
+    $guidanceLines = [Collections.Generic.List[string]]::new()
+    $guidanceLines.Add('RENEWAL CHECKLIST')
+    $guidanceLines.Add("Source: $($Report.Source)")
+    foreach ($guidance in $Report.Guidance) { $guidanceLines.Add("- $guidance") }
+    [ordered]@{
+        Summary = $summary -join "`r`n"
+        Certificate = $details -join "`r`n"
+        Chain = $chain -join "`r`n"
+        Guidance = $guidanceLines -join "`r`n"
+    }
 }
 
-function Show-InspectionStatus {
+function Format-PSCertDisplay {
+    param([Parameter(Mandatory)] [psobject] $Report)
+    $sections = Get-PSCertDisplaySection -Report $Report
+    return @($sections.Values) -join "`r`n`r`n"
+}
+
+function Get-PSCertBatchSection {
     param(
-        [Parameter(Mandatory)] [Collections.IDictionary] $Badges,
-        [Parameter(Mandatory)] $Tooltip,
-        [AllowNull()] $Report
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Reports,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $Errors
     )
-    foreach ($key in $Badges.Keys) {
-        $entry = $Badges[$key]
-        if ($null -eq $Report) {
-            $result = 'Not checked'
-            $explanation = 'Run an inspection to see this result.'
-        } else {
-            $check = $Report.$key
-            $result = $check.Status
-            $explanation = $check.Explanation
-        }
-        $entry.Label.Text = "$($entry.Caption): $result"
-        $entry.Label.AccessibleName = "$($entry.Caption): $result"
-        $Tooltip.SetToolTip($entry.Label, $explanation)
-        if ([Windows.Forms.SystemInformation]::HighContrast) {
-            $entry.Label.BackColor = [Drawing.SystemColors]::Control
-            $entry.Label.ForeColor = [Drawing.SystemColors]::ControlText
-        } else {
-            $entry.Label.ForeColor = [Drawing.Color]::FromArgb(30, 30, 30)
-            $entry.Label.BackColor = switch ($result) {
-                'Success' { [Drawing.Color]::FromArgb(220, 241, 220) }
-                'Failure' { [Drawing.Color]::FromArgb(253, 225, 225) }
-                'Unknown' { [Drawing.Color]::FromArgb(235, 235, 235) }
-                'Not checked' { [Drawing.Color]::FromArgb(235, 235, 235) }
-                default { throw "Unexpected inspection status: $result" }
-            }
-        }
+    $rendered = @($Reports | ForEach-Object { Get-PSCertDisplaySection -Report $_ })
+    $sections = [ordered]@{}
+    foreach ($key in @('Summary', 'Certificate', 'Chain', 'Guidance')) {
+        $sections[$key] = (($rendered | ForEach-Object { $_[$key] }) -join "`r`n`r`n==============================`r`n`r`n")
     }
+    if ($Errors.Count -gt 0) {
+        $sections.Summary += "`r`n`r`nFAILED TARGETS`r`n$($Errors -join "`r`n")"
+    }
+    return $sections
 }
 
 function Show-PSCertHelper {
@@ -120,8 +166,14 @@ function Show-PSCertHelper {
     Opens the Windows Forms certificate inspection interface.
     .DESCRIPTION
     Select a public certificate, PFX/P12, HTTPS endpoint, or Windows certificate store as the source.
-    Inspections run in a background runspace. The interface displays checks and chain details and can
-    export a report as text, JSON, or CSV. Reports can include sensitive certificate and endpoint details.
+    Inspections run in a background runspace. Tabs show summaries, certificate details, chain and policy
+    details, and renewal guidance. Reports can be exported as text, JSON, or CSV and can contain sensitive
+    certificate and endpoint details.
+    Separate multiple paths, hostnames or thumbprints with |. The same password is used for all PFX targets.
+    Each tab groups all successful reports by source; failed targets are shown in the summary.
+    Exports contain successful reports, not failed-target errors. Batch targets share other selected
+    settings such as the endpoint port and IP override or the store location and name.
+    Timeout, IP override and expiry-warning threshold are configurable.
     The interface requires Windows and an STA PowerShell session.
     .EXAMPLE
     Show-PSCertHelper
@@ -173,17 +225,23 @@ function Show-PSCertHelper {
     $form.Controls.Add($source)
     $targetLabel = Add-Label 'Path' 12 49
     $target = Add-TextBox 120 45 510
+    $target.Anchor = 'Top,Left,Right'
     $browse = [Windows.Forms.Button]::new()
     $browse.Text = 'Browse...'
     $browse.Location = [Drawing.Point]::new(646, 43)
     $browse.Width = 90
+    $browse.Anchor = 'Top,Right'
     $form.Controls.Add($browse)
     $portLabel = Add-Label 'Port' 646 49 35
+    $portLabel.Anchor = 'Top,Right'
     $port = Add-TextBox 682 45 65
+    $port.Anchor = 'Top,Right'
     $port.Text = '443'
     $passwordLabel = Add-Label 'PFX password' 12 82
     $password = Add-TextBox 120 78 200
     $password.UseSystemPasswordChar = $true
+    $addressLabel = Add-Label 'IP override' 335 82 80
+    $address = Add-TextBox 415 78 215
     $locationLabel = Add-Label 'Store location' 12 115
     $location = [Windows.Forms.ComboBox]::new()
     $location.DropDownStyle = 'DropDownList'
@@ -197,16 +255,41 @@ function Show-PSCertHelper {
     $storeName.Text = 'My'
     $thumbprintLabel = Add-Label 'Thumbprint' 12 148
     $thumbprint = Add-TextBox 120 144 510
+    $thumbprint.Anchor = 'Top,Left,Right'
     $selectCertificate = [Windows.Forms.Button]::new()
     $selectCertificate.Text = 'Choose...'
     $selectCertificate.Location = [Drawing.Point]::new(646, 142)
     $selectCertificate.Width = 90
+    $selectCertificate.Anchor = 'Top,Right'
     $form.Controls.Add($selectCertificate)
+    $options = [Windows.Forms.FlowLayoutPanel]::new()
+    $options.Location = [Drawing.Point]::new(12, 177)
+    $options.Size = [Drawing.Size]::new(860, 30)
+    $options.Anchor = 'Top,Left,Right'
+    $options.WrapContents = $false
+    $form.Controls.Add($options)
     $online = [Windows.Forms.CheckBox]::new()
     $online.Text = 'Online revocation (may contact CAs)'
-    $online.Location = [Drawing.Point]::new(120, 177)
     $online.Width = 300
-    $form.Controls.Add($online)
+    $options.Controls.Add($online)
+    $timeoutLabel = [Windows.Forms.Label]::new()
+    $timeoutLabel.Text = 'Timeout'
+    $timeoutLabel.Width = 55
+    $timeoutLabel.TextAlign = 'MiddleLeft'
+    $options.Controls.Add($timeoutLabel)
+    $timeout = [Windows.Forms.TextBox]::new()
+    $timeout.Width = 50
+    $timeout.Text = '15'
+    $options.Controls.Add($timeout)
+    $expiryLabel = [Windows.Forms.Label]::new()
+    $expiryLabel.Text = 'Expiry days'
+    $expiryLabel.Width = 75
+    $expiryLabel.TextAlign = 'MiddleLeft'
+    $options.Controls.Add($expiryLabel)
+    $expiry = [Windows.Forms.TextBox]::new()
+    $expiry.Width = 55
+    $expiry.Text = '60'
+    $options.Controls.Add($expiry)
     $inspect = [Windows.Forms.Button]::new()
     $inspect.Text = 'Inspect'
     $inspect.Location = [Drawing.Point]::new(12, 208)
@@ -218,43 +301,37 @@ function Show-PSCertHelper {
     $export.Enabled = $false
     $form.Controls.Add($export)
     $status = [Windows.Forms.Label]::new()
-    $status.Text = 'Reports may contain sensitive details. No certificates or bindings are changed.'
+    $status.Text = 'Separate targets with |. Reports may contain sensitive details.'
     $status.Location = [Drawing.Point]::new(225, 214)
     $status.Size = [Drawing.Size]::new(610, 30)
+    $status.Anchor = 'Top,Left,Right'
     $form.Controls.Add($status)
-    $badgePanel = [Windows.Forms.FlowLayoutPanel]::new()
-    $badgePanel.Location = [Drawing.Point]::new(12, 245)
-    $badgePanel.Size = [Drawing.Size]::new(860, 34)
-    $badgePanel.Anchor = 'Top,Left,Right'
-    $badgePanel.WrapContents = $false
-    $form.Controls.Add($badgePanel)
-    $badges = [ordered]@{}
+    $tabs = [Windows.Forms.TabControl]::new()
+    $tabs.Location = [Drawing.Point]::new(12, 245)
+    $tabs.Size = [Drawing.Size]::new(860, 420)
+    $tabs.Anchor = 'Top,Bottom,Left,Right'
+    $tabs.AccessibleName = 'Inspection report sections'
+    $form.Controls.Add($tabs)
+    $sectionBoxes = [ordered]@{}
     foreach ($entry in @(
-        @{ Key = 'Validity'; Caption = 'Validity' }
-        @{ Key = 'Hostname'; Caption = 'Hostname' }
-        @{ Key = 'TlsValidation'; Caption = 'TLS validation' }
-        @{ Key = 'Chain'; Caption = 'Chain' }
+        @{ Key = 'Summary'; Caption = 'Summary' }
+        @{ Key = 'Certificate'; Caption = 'Certificate details' }
+        @{ Key = 'Chain'; Caption = 'Chain and policy' }
+        @{ Key = 'Guidance'; Caption = 'Guidance' }
     )) {
-        $badge = [Windows.Forms.Label]::new()
-        $badge.Size = [Drawing.Size]::new(155, 28)
-        $badge.TextAlign = 'MiddleCenter'
-        $badge.BorderStyle = 'FixedSingle'
-        $badge.Text = "$($entry.Caption): Not checked"
-        $badge.BackColor = [Drawing.SystemColors]::Control
-        $badge.ForeColor = [Drawing.SystemColors]::ControlText
-        $badgePanel.Controls.Add($badge)
-        $badges[$entry.Key] = @{ Label = $badge; Caption = $entry.Caption }
+        $page = [Windows.Forms.TabPage]::new($entry.Caption)
+        $box = [Windows.Forms.TextBox]::new()
+        $box.Multiline = $true
+        $box.ReadOnly = $true
+        $box.ScrollBars = 'Vertical'
+        $box.WordWrap = $true
+        $box.Dock = 'Fill'
+        $box.AccessibleName = "$($entry.Caption) report"
+        $page.Controls.Add($box)
+        $tabs.TabPages.Add($page)
+        $sectionBoxes[$entry.Key] = $box
     }
-    $badgeTooltips = [Windows.Forms.ToolTip]::new()
-    $output = [Windows.Forms.TextBox]::new()
-    $output.Multiline = $true
-    $output.ReadOnly = $true
-    $output.ScrollBars = 'Both'
-    $output.WordWrap = $false
-    $output.Location = [Drawing.Point]::new(12, 285)
-    $output.Size = [Drawing.Size]::new(860, 380)
-    $output.Anchor = 'Top,Bottom,Left,Right'
-    $form.Controls.Add($output)
+    $sectionBoxes.Summary.Text = 'Run an inspection to see results.'
 
     $state = @{ Worker = $null; Async = $null; Report = $null; Password = $null }
     $timer = [Windows.Forms.Timer]::new()
@@ -273,6 +350,10 @@ function Show-PSCertHelper {
         $port.Visible = $isEndpoint
         $passwordLabel.Visible = $selection -eq 'PFX/P12'
         $password.Visible = $selection -eq 'PFX/P12'
+        $addressLabel.Visible = $isEndpoint
+        $address.Visible = $isEndpoint
+        $timeoutLabel.Visible = $isEndpoint
+        $timeout.Visible = $isEndpoint
         if ($selection -ne 'PFX/P12') { $password.Clear() }
         $locationLabel.Visible = $isStore
         $location.Visible = $isStore
@@ -364,18 +445,22 @@ function Show-PSCertHelper {
             $timer.Stop()
             try {
                 $results = @($state.Worker.EndInvoke($state.Async))
-                if ($state.Worker.HadErrors) {
-                    throw (($state.Worker.Streams.Error | ForEach-Object { $_.ToString() }) -join "`r`n")
+                $errors = @($state.Worker.Streams.Error | ForEach-Object { $_.ToString() })
+                if ($results.Count -eq 0) {
+                    if ($errors.Count -gt 0) { throw ($errors -join "`r`n") }
+                    throw 'Inspection returned no results.'
                 }
-                if ($results.Count -ne 1) { throw 'Inspection did not return exactly one report.' }
-                $state.Report = $results[0]
-                $output.Text = Format-PSCertDisplay -Report $state.Report
-                Show-InspectionStatus -Badges $badges -Tooltip $badgeTooltips -Report $state.Report
-                $status.Text = 'Inspection complete. Reports may contain sensitive details.'
+                $state.Report = $results
+                $reportSections = Get-PSCertBatchSection -Reports $results -Errors $errors
+                foreach ($key in $sectionBoxes.Keys) {
+                    $sectionBoxes[$key].Text = $reportSections[$key]
+                }
+                $status.Text = "Inspected $($results.Count) target(s); $($errors.Count) error(s)."
                 $export.Enabled = $true
             } catch {
                 $status.Text = 'Inspection failed.'
-                $output.Text = $_.Exception.Message
+                foreach ($box in $sectionBoxes.Values) { $box.Clear() }
+                $sectionBoxes.Summary.Text = $_.Exception.Message
             } finally {
                 $state.Worker.Dispose()
                 if ($null -ne $state.Password) { $state.Password.Dispose(); $state.Password = $null }
@@ -390,29 +475,42 @@ function Show-PSCertHelper {
             $state.Report = $null
             $export.Enabled = $false
             $inspect.Enabled = $false
-            $output.Clear()
-            Show-InspectionStatus -Badges $badges -Tooltip $badgeTooltips -Report $null
-            $parameters = @{ OnlineRevocation = $online.Checked }
+            foreach ($box in $sectionBoxes.Values) { $box.Clear() }
+            $sectionBoxes.Summary.Text = 'Inspecting...'
+            $tabs.SelectedIndex = 0
+            $parameters = @{ OnlineRevocation = $online.Checked; ExpiryWarningDays = [int] $expiry.Text }
             switch ($source.SelectedItem) {
-                'Public file' { $parameters.Path = $target.Text }
+                'Public file' { $targetParameter = 'Path'; $targetText = $target.Text }
                 'PFX/P12' {
-                    $parameters.PfxPath = $target.Text
+                    $targetParameter = 'PfxPath'
+                    $targetText = $target.Text
                     $state.Password = [Security.SecureString]::new()
                     foreach ($character in $password.Text.ToCharArray()) { $state.Password.AppendChar($character) }
                     $parameters.Password = $state.Password
                     $password.Clear()
                 }
-                'HTTPS endpoint' { $parameters.HostName = $target.Text; $parameters.Port = [int] $port.Text }
+                'HTTPS endpoint' {
+                    $targetParameter = 'HostName'
+                    $targetText = $target.Text
+                    $parameters.Port = [int] $port.Text
+                    $parameters.TimeoutSeconds = [int] $timeout.Text
+                    if (-not [string]::IsNullOrWhiteSpace($address.Text)) { $parameters.IPAddress = $address.Text }
+                }
                 'Windows store' {
+                    $targetParameter = 'Thumbprint'
+                    $targetText = $thumbprint.Text
                     $parameters.StoreLocation = [string] $location.SelectedItem
                     $parameters.StoreName = $storeName.Text
-                    $parameters.Thumbprint = $thumbprint.Text
                 }
+            }
+            $targets = @($targetText.Split([char]'|') | ForEach-Object { $_.Trim() })
+            if (@($targets | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+                throw 'Enter a value for each target; separate multiple targets with |.'
             }
             $status.Text = 'Inspecting in the background...'
             $state.Worker = [PowerShell]::Create()
-            $null = $state.Worker.AddScript('param($modulePath, $parameters) Import-Module $modulePath -ErrorAction Stop; Get-PSCertInspection @parameters -ErrorAction Stop')
-            $null = $state.Worker.AddArgument($modulePath).AddArgument($parameters)
+            $null = $state.Worker.AddScript('param($modulePath, $parameters, $targetParameter, $targets) Import-Module $modulePath -ErrorAction Stop; foreach ($target in $targets) { $parameters[$targetParameter] = $target; Get-PSCertInspection @parameters -ErrorAction Continue }')
+            $null = $state.Worker.AddArgument($modulePath).AddArgument($parameters).AddArgument($targetParameter).AddArgument($targets)
             $state.Async = $state.Worker.BeginInvoke()
             $timer.Start()
         } catch {
@@ -420,7 +518,7 @@ function Show-PSCertHelper {
             if ($null -ne $state.Password) { $state.Password.Dispose(); $state.Password = $null }
             $inspect.Enabled = $true
             $status.Text = 'Inspection failed.'
-            $output.Text = $_.Exception.Message
+            $sectionBoxes.Summary.Text = $_.Exception.Message
         }
     })
     $export.Add_Click({
@@ -429,7 +527,7 @@ function Show-PSCertHelper {
             $dialog.Filter = 'Text report (*.txt)|*.txt|JSON report (*.json)|*.json|CSV report (*.csv)|*.csv'
             if ($dialog.ShowDialog($form) -eq 'OK') {
                 $formats = @('Text', 'Json', 'Csv')
-                Export-PSCertReport -InputObject $state.Report -Path $dialog.FileName -Format $formats[$dialog.FilterIndex - 1] -WarningAction SilentlyContinue -ErrorAction Stop
+                $state.Report | Export-PSCertReport -Path $dialog.FileName -Format $formats[$dialog.FilterIndex - 1] -WarningAction SilentlyContinue -ErrorAction Stop
                 [void] [Windows.Forms.MessageBox]::Show($form, 'The report may contain sensitive certificate or endpoint details. Protect it accordingly.', 'Report saved')
             }
         } catch {
@@ -452,7 +550,6 @@ function Show-PSCertHelper {
         if ($null -ne $state.Worker) { $state.Worker.Dispose(); $state.Worker = $null }
         if ($null -ne $state.Password) { $state.Password.Dispose(); $state.Password = $null }
         $timer.Dispose()
-        $badgeTooltips.Dispose()
         $form.Dispose()
     }
 }

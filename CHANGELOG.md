@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added a readable default console summary and tabbed GUI report sections.
+  Refreshed text exports and clarified local expiry times and full-day rounding.
+- Clarified batch exports, chain terminology, and public Gallery release steps.
+- Introduced versioned reports, structured subject alternative names, key size,
+  expiry warnings, diagnostic reason codes, and chain-policy evidence. The SAN
+  report format has changed from formatted text to structured records.
+- Added selected-IP endpoint inspection with SNI, negotiated TLS information,
+  pipeline and GUI batch inspection, and configurable GUI inspection settings.
+- Added `-WhatIf` and `-Confirm` support for report exports and prepared an
+  approval-gated Gallery publishing workflow.
 - Corrected trust classification so only a successfully built chain is reported as trusted.
 - Added a configurable HTTPS endpoint timeout.
 - Rejected exports that contain no inspection reports.
